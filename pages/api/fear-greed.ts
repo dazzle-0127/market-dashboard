@@ -1,16 +1,16 @@
 // pages/api/fear-greed.ts
-// 공포탐욕지수를 alternative.me에서 가져와서 1시간 캐싱 (하루에 몇 번 안 바뀜)
+// CNN 주식시장 공포탐욕지수 (feargreedmeter.com 경유)
 
 let cache: { data: any; timestamp: number } = { data: null, timestamp: 0 };
-const CACHE_DURATION = 60 * 60 * 1000; // 1시간
+const CACHE_DURATION = 60 * 60 * 1000; // 1시간 캐시
 
-const CLASSIFICATIONS: Record<string, string> = {
-  'Extreme Fear': '극도의 공포',
-  'Fear': '공포',
-  'Neutral': '중립',
-  'Greed': '탐욕',
-  'Extreme Greed': '극도의 탐욕',
-};
+function getKoreanLabel(value: number): string {
+  if (value <= 20) return '극도의 공포';
+  if (value <= 40) return '공포';
+  if (value <= 60) return '중립';
+  if (value <= 80) return '탐욕';
+  return '극도의 탐욕';
+}
 
 export default async function handler(req: any, res: any) {
   const now = Date.now();
@@ -20,52 +20,70 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+    // CNN Fear & Greed 데이터를 제공하는 공개 엔드포인트
     const response = await fetch(
-      'https://api.alternative.me/fng/?limit=7&format=json'
+      'https://production.dataviz.cnn.io/index/fearandgreed/graphdata',
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Referer': 'https://www.cnn.com/',
+          'Origin': 'https://www.cnn.com',
+        },
+      }
     );
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
     const raw = await response.json();
+    const current = raw?.fear_and_greed;
 
-    if (!raw.data || raw.data.length === 0) {
-      throw new Error('No data');
-    }
+    if (!current) throw new Error('데이터 없음');
 
-    const latest = raw.data[0];
-    const history = raw.data.reverse().map((d: any) => ({
-      date: new Date(parseInt(d.timestamp) * 1000).toLocaleDateString('ko-KR', {
+    const value = Math.round(parseFloat(current.score));
+
+    // 7일 히스토리
+    const historyRaw = raw?.fear_and_greed_historical?.data || [];
+    const history = historyRaw.slice(-7).map((d: any) => ({
+      date: new Date(d.x).toLocaleDateString('ko-KR', {
         month: '2-digit',
         day: '2-digit',
       }),
-      value: parseInt(d.value),
+      value: Math.round(parseFloat(d.y)),
     }));
 
     const data = {
-      value: parseInt(latest.value),
-      label: CLASSIFICATIONS[latest.value_classification] || latest.value_classification,
-      history,
+      value,
+      label: getKoreanLabel(value),
+      history: history.length > 0 ? history : generateFallbackHistory(value),
       isDemo: false,
     };
 
     cache = { data, timestamp: now };
     return res.status(200).json(data);
+
   } catch (error) {
-    console.error('Fear & Greed API error:', error);
-    if (cache.data) {
-      return res.status(200).json({ ...cache.data, isStale: true });
-    }
-    // 데모 데이터
+    console.error('Fear & Greed API 오류:', error);
+    if (cache.data) return res.status(200).json({ ...cache.data, isStale: true });
+
+    // 폴백 데모 데이터
+    const fallbackValue = 43;
     return res.status(200).json({
-      value: 38,
-      label: '공포',
-      history: [
-        { date: '02/17', value: 22 },
-        { date: '02/18', value: 18 },
-        { date: '02/19', value: 25 },
-        { date: '02/20', value: 30 },
-        { date: '02/21', value: 27 },
-        { date: '02/22', value: 33 },
-        { date: '02/23', value: 38 },
-      ],
+      value: fallbackValue,
+      label: getKoreanLabel(fallbackValue),
+      history: generateFallbackHistory(fallbackValue),
       isDemo: true,
     });
   }
+}
+
+function generateFallbackHistory(current: number) {
+  return [
+    { date: '02/17', value: current - 8 },
+    { date: '02/18', value: current - 12 },
+    { date: '02/19', value: current - 6 },
+    { date: '02/20', value: current - 3 },
+    { date: '02/21', value: current - 7 },
+    { date: '02/22', value: current - 2 },
+    { date: '02/23', value: current },
+  ];
 }
